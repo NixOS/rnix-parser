@@ -11,6 +11,10 @@ use crate::{
     tokenizer::Token,
 };
 
+/// Maximum recursion depth before giving up with `RecursionLimitExceeded`.
+/// Limit chosen somewhat arbitrarily.
+const MAX_DEPTH: u32 = 512;
+
 /// An error that occurred during parsing
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -494,7 +498,7 @@ where
                 self.start_node(NODE_LIST);
                 self.bump();
                 while self.peek().map(|t| t != T![']']).unwrap_or(false) {
-                    self.parse_simple();
+                    self.nested(Self::parse_simple);
                 }
                 self.bump();
                 self.finish_node();
@@ -599,7 +603,7 @@ where
             self.parse_attrpath();
             if self.peek() == Some(T![or]) {
                 self.bump();
-                self.parse_simple();
+                self.nested(Self::parse_simple);
             }
             self.finish_node();
 
@@ -636,7 +640,7 @@ where
             let checkpoint = self.checkpoint();
             self.start_node(NODE_UNARY_OP);
             self.bump();
-            self.parse_negate();
+            self.nested(Self::parse_negate);
             self.finish_node();
             checkpoint
         } else {
@@ -672,7 +676,7 @@ where
         if self.peek().map(|t| ops.contains(t)).unwrap_or(false) {
             self.start_node_at(checkpoint, NODE_BIN_OP);
             self.bump();
-            self.parse_right_assoc(next, ops);
+            self.nested(|p| p.parse_right_assoc(next, ops));
             self.finish_node();
         }
         checkpoint
@@ -701,7 +705,7 @@ where
             let checkpoint = self.checkpoint();
             self.start_node(NODE_UNARY_OP);
             self.bump();
-            self.parse_invert();
+            self.nested(Self::parse_invert);
             self.finish_node();
             checkpoint
         } else {
@@ -737,19 +741,33 @@ where
     fn parse_pipe_left(&mut self) -> Checkpoint {
         self.parse_right_assoc(Self::parse_pipe_right, T!["<|"] | ())
     }
+    /// Reports `RecursionLimitExceeded` and consumes the rest of the input.
+    fn recursion_limit_exceeded(&mut self) -> Checkpoint {
+        self.errors.push(ParseError::RecursionLimitExceeded);
+        // Consume tokens to the end of the file. Erroring without bumping might cause
+        // infinite looping elsewhere.
+        self.start_error_node();
+        while self.peek().is_some() {
+            self.bump()
+        }
+        self.finish_error_node();
+        self.checkpoint()
+    }
+    /// Runs `parse` one recursion level deeper. Used where the grammar recurses without
+    /// going through `parse_expr`, so that such input can't overflow the stack either.
+    fn nested(&mut self, parse: impl FnOnce(&mut Self) -> Checkpoint) -> Checkpoint {
+        if self.depth >= MAX_DEPTH {
+            return self.recursion_limit_exceeded();
+        }
+        self.depth += 1;
+        let out = parse(self);
+        self.depth -= 1;
+        out
+    }
     /// Parse Nix code into an AST
     pub fn parse_expr(&mut self) -> Checkpoint {
-        // Limit chosen somewhat arbitrarily
-        if self.depth >= 512 {
-            self.errors.push(ParseError::RecursionLimitExceeded);
-            // Consume tokens to the end of the file. Erroring without bumping might cause
-            // infinite looping elsewhere.
-            self.start_error_node();
-            while self.peek().is_some() {
-                self.bump()
-            }
-            self.finish_error_node();
-            return self.checkpoint();
+        if self.depth >= MAX_DEPTH {
+            return self.recursion_limit_exceeded();
         }
         self.depth += 1;
         let out = match self.peek() {
