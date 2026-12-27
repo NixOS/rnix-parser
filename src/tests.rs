@@ -4,7 +4,7 @@ use expect_test::expect_file;
 use rowan::ast::AstNode;
 
 use crate::{
-    Root, SyntaxKind,
+    ParseError, Root, SyntaxKind,
     ast::{self, HasEntry},
     tokenize,
 };
@@ -50,6 +50,28 @@ fn inherit() {
     assert_eq!(children.next().unwrap().syntax().text(), "z");
     assert_eq!(children.next().unwrap().syntax().text(), "a");
     assert!(children.next().is_none());
+}
+
+#[test]
+fn recursion_limit_without_parse_expr() {
+    // These constructs recurse without going through `parse_expr`. Deep nesting must
+    // report `RecursionLimitExceeded` instead of overflowing the stack (without the
+    // limit, each of them overflows a 2 MiB test thread well below this depth).
+    let n = 50_000;
+    let cases = [
+        ("list", format!("{}1{}", "[".repeat(n), "]".repeat(n))),
+        ("select or", format!("{}a", "a.b or ".repeat(n))),
+        ("negate", format!("{}1", "- ".repeat(n))),
+        ("invert", format!("{}true", "!".repeat(n))),
+        ("concat", format!("{}a", "a ++ ".repeat(n))),
+        ("update", format!("{}a", "a // ".repeat(n))),
+        ("implication", format!("{}a", "a -> ".repeat(n))),
+        ("pipe left", format!("{}a", "a <| ".repeat(n))),
+    ];
+    for (name, src) in cases {
+        let parse = Root::parse(&src);
+        assert!(parse.errors().contains(&ParseError::RecursionLimitExceeded), "{name}");
+    }
 }
 
 #[test]
