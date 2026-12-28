@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+* `Str::parts` and `Str::normalized_parts` no longer panic on an unterminated string (for
+  example `"\` or `''$` at the end of the input). The parser leaves a `NODE_ERROR` inside the
+  string there; it has already been reported as a parse error and is now skipped.
+
 ## [v0.15.1] - 2026-10-28
 
 ### Changed
