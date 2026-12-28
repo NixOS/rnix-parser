@@ -11,14 +11,12 @@ impl ast::Str {
             NodeOrToken::Token(token) if token.kind() == TOKEN_STRING_CONTENT => {
                 Some(InterpolPart::Literal(StrContent::cast(token).unwrap()))
             }
-            NodeOrToken::Token(token) => {
-                assert!(token.kind() == TOKEN_STRING_START || token.kind() == TOKEN_STRING_END);
-                None
-            }
-            NodeOrToken::Node(node) => {
-                assert_eq!(node.kind(), NODE_INTERPOL);
-                Some(InterpolPart::Interpolation(ast::Interpol::cast(node).unwrap()))
-            }
+            // String start/end tokens are not parts. An unterminated string
+            // (`"\`, `''$` at the end of the input, ...) also contains a
+            // `NODE_ERROR` wrapping a `TOKEN_ERROR`; the parser has already
+            // reported it, so it is skipped here instead of panicking.
+            NodeOrToken::Token(_) => None,
+            NodeOrToken::Node(node) => ast::Interpol::cast(node).map(InterpolPart::Interpolation),
         })
     }
 
@@ -212,6 +210,23 @@ mod tests {
     use crate::Root;
 
     use super::*;
+
+    #[test]
+    fn parts_of_unterminated_strings_do_not_panic() {
+        // Each of these leaves a NODE_ERROR inside a NODE_STRING.
+        let inputs =
+            [r#""\"#, "''''$", "''\n  ''\\", "''a''${", r#"{ a = "${b"; }"#, r#"{ a = "\"#];
+        for src in inputs {
+            let root = Root::parse(src);
+            assert!(!root.errors().is_empty(), "{src:?} should not parse cleanly");
+            for node in root.syntax().descendants() {
+                if let Some(s) = ast::Str::cast(node) {
+                    let _ = s.parts().count();
+                    let _ = s.normalized_parts();
+                }
+            }
+        }
+    }
 
     #[test]
     fn string_unescapes() {
